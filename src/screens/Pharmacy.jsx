@@ -5,14 +5,17 @@ import * as M from '../lib/model.js';
 import { doseText, medName } from '../lib/clinical.js';
 import { Modal, PrintPortal, useConfirm, useToast } from '../components/ui.jsx';
 import Slip from '../components/Slip.jsx';
+import OpenNotice from '../components/OpenNotice.jsx';
+import { useOpenVisit } from '../openVisit.js';
 
-export default function Pharmacy({ device }) {
+export default function Pharmacy({ device, me }) {
   useDB();
   useNow();
   const toast = useToast();
   const confirm = useConfirm();
   const [tab, setTab] = useState('pack');
-  const [selected, setSelected] = useState(null);
+  const o = useOpenVisit('pharmacy', device, me);
+  const [past, setPast] = useState(null); // a finished order being looked at
   const [printing, setPrinting] = useState(null);
   const [sub, setSub] = useState(null);
 
@@ -24,21 +27,23 @@ export default function Pharmacy({ device }) {
       .sort((a, b) => (b.dispensedAt || b.updatedAt) - (a.dispensedAt || a.updatedAt)),
   };
   const list = lists[tab];
-  const visit = (selected && db.get(selected)) || list[0];
+  const visit = tab === 'done' ? (past && db.get(past)) || null : o.visit;
 
   const dispense = async () => {
+    if (!o.canFinish()) return;
     const v = visit;
     await M.dispense(v, device.name);
     toast(`${v.clinicId} dispensed · stock updated`);
     setPrinting(v.id);
-    setSelected(null);
+    o.done();
   };
 
   const notCollected = async () => {
     if (!(await confirm('Release the reserved medicines back to stock?', 'Release'))) return;
+    if (!o.canFinish()) return;
     await M.releaseVisit(visit);
     toast(`${visit.clinicId} released back to stock`);
-    setSelected(null);
+    o.done();
   };
 
   return (
@@ -46,7 +51,7 @@ export default function Pharmacy({ device }) {
       <aside>
         <div className="seg" style={{ padding: 12 }}>
           {[['pack', 'To pack'], ['ready', 'Ready'], ['done', 'Done']].map(([k, l]) => (
-            <button key={k} className={'chip' + (tab === k ? ' on' : '')} onClick={() => { setTab(k); setSelected(null); }} style={{ fontSize: 14, padding: '6px 8px' }}>
+            <button key={k} className={'chip' + (tab === k ? ' on' : '')} onClick={() => setTab(k)} style={{ fontSize: 14, padding: '6px 8px' }}>
               {l} · {lists[k].length}
             </button>
           ))}
@@ -55,13 +60,17 @@ export default function Pharmacy({ device }) {
           {list.map((v) => {
             const p = M.patientOf(v);
             const items = M.rxItems(v.id).filter((i) => i.status !== 'released');
+            const other = M.heldByOther(v, device, me);
+            const held = items.some((i) => i.status === 'held');
             return (
-              <button key={v.id} className={'qitem' + (visit?.id === v.id ? ' on' : '')} onClick={() => setSelected(v.id)}>
+              <button key={v.id} className={'qitem' + (visit?.id === v.id ? ' on' : '')} onClick={() => (tab === 'done' ? setPast(v.id) : o.open(v.id))}>
                 <div className="row" style={{ justifyContent: 'space-between' }}>
                   <span className="id mono">{v.clinicId}</span>
                   <span className="small muted">{v.room ? `from ${v.room} · ` : ''}{tab === 'done' ? v.status === 'not-collected' ? 'not collected' : 'dispensed' : `${M.minutesSince(v.stationSince)} min`}</span>
                 </div>
                 <div>{p?.name} · {items.length} item{items.length === 1 ? '' : 's'}</div>
+                {held && <div className="small red-text"><b>Two prescriptions: check first</b></div>}
+                {other && <div className="small amber-text"><b>With {other.name}</b></div>}
               </button>
             );
           })}
@@ -71,8 +80,8 @@ export default function Pharmacy({ device }) {
       </aside>
       <section>
         {visit ? (
-          <Order visit={visit} tab={tab} onSub={setSub} onDispense={dispense} onNotCollected={notCollected} onPrint={() => setPrinting(visit.id)} />
-        ) : <div className="empty">Prescriptions appear here as soon as the doctor finishes — pack them before the patient arrives.</div>}
+          <>{tab !== 'done' && <OpenNotice o={o} />}<Order visit={visit} tab={tab} locked={tab !== 'done' && o.locked} by={me.name} onSub={setSub} onDispense={dispense} onNotCollected={notCollected} onPrint={() => setPrinting(visit.id)} /></>
+        ) : <div className="empty">{list.length ? 'Tap a patient in the list to open their order.' : 'Prescriptions appear here as soon as the doctor finishes — pack them before the patient arrives.'}</div>}
       </section>
       {sub && <SubstituteModal item={sub} onClose={() => setSub(null)} onDone={() => { setSub(null); toast('Substitution recorded — doctor’s original kept on record'); }} />}
       {printing && <PrintPortal onDone={() => setPrinting(null)}><Slip visit={db.get(printing)} /></PrintPortal>}
@@ -80,11 +89,21 @@ export default function Pharmacy({ device }) {
   );
 }
 
-function Order({ visit, tab, onSub, onDispense, onNotCollected, onPrint }) {
+function Order({ visit, tab, locked, by, onSub, onDispense, onNotCollected, onPrint }) {
   const p = M.patientOf(visit);
   const c = M.consultFor(visit.id);
-  const items = M.rxItems(visit.id).filter((i) => i.status !== 'released');
-  const open = visit.station === 'pharmacy';
+  const confirm = useConfirm();
+  const all = M.rxItems(visit.id);
+  const items = all.filter((i) => i.status !== 'released' && i.status !== 'held');
+  const held = all.filter((i) => i.status === 'held');
+  const open = visit.station === 'pharmacy' && !locked;
+
+  const decide = async (keep) => {
+    const q = keep
+      ? 'Give the medicines from BOTH prescriptions? Only after a doctor has confirmed it.'
+      : 'Cancel the second prescription? Only after a doctor has confirmed it.';
+    if (await confirm(q, keep ? 'Give both' : 'Cancel second')) await M.resolveHeld(visit, keep, by);
+  };
 
   const togglePicked = async (it) => {
     await db.put('rxitem', it.id, { picked: !it.picked });
@@ -99,6 +118,20 @@ function Order({ visit, tab, onSub, onDispense, onNotCollected, onPrint }) {
         Prescribed by {c?.doctor || visit.room || '—'}{c?.diagnoses?.length ? ` · ${c.diagnoses.join(', ')}` : ''}
         {visit.status === 'not-collected' && <> · <span className="badge warn">NOT COLLECTED</span></>}
       </p>
+      {held.length > 0 && (
+        <div className="banner red" role="alert" style={{ marginBottom: 12, display: 'block' }}>
+          <b>Two doctors prescribed for this patient.</b> Ask them before giving anything. On hold:
+          <ul style={{ margin: '6px 0', paddingLeft: 20 }}>
+            {held.map((i) => <li key={i.id}>{medName(db.get(i.medicineId))} ×{i.qty} · {doseText(i, db.get(i.medicineId))} · {i.prescribedBy}</li>)}
+          </ul>
+          {open && (
+            <div className="row">
+              <button className="btn sm" onClick={() => decide(false)}>Cancel the second one</button>
+              <button className="btn sm" onClick={() => decide(true)}>Give both</button>
+            </div>
+          )}
+        </div>
+      )}
       <div className="card" style={{ padding: 0 }}>
         {items.map((it) => {
           const m = db.get(it.medicineId);
@@ -136,7 +169,7 @@ function Order({ visit, tab, onSub, onDispense, onNotCollected, onPrint }) {
           <button className="btn" onClick={onPrint}>{tab === 'done' ? 'Reprint slip' : 'Print slip only'}</button>
           {open && <button className="btn" onClick={onNotCollected}>Patient did not collect</button>}
         </div>
-        {open && <button className="btn primary" style={{ minWidth: 260 }} onClick={onDispense}>Dispense and print slip</button>}
+        {open && <button className="btn primary" style={{ minWidth: 260 }} disabled={held.length > 0} onClick={onDispense}>Dispense and print slip</button>}
       </div>
     </div>
   );

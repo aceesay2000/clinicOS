@@ -40,9 +40,9 @@ function hubUrl(path) {
   return (config?.hubUrl || '').replace(/\/$/, '') + path;
 }
 
-async function call(path, body, url) {
+async function call(path, body, url, timeout = TIMEOUT_MS) {
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+  const t = setTimeout(() => ctrl.abort(), timeout);
   try {
     const res = await fetch(url || hubUrl(path), {
       method: body ? 'POST' : 'GET',
@@ -74,6 +74,11 @@ export async function pair(hubBase, code, deviceId, name, kind) {
 
 export async function requestIdBlock() {
   return call('/api/idblock', { deviceId: config.deviceId, token: config.token });
+}
+
+/** Ask the server for a patient; short timeout so weak signal doesn't hold up the queue. */
+export async function claimVisit(req) {
+  return call('/api/claim', { ...req, deviceId: config.deviceId, token: config.token }, undefined, 4000);
 }
 
 /** Admin removes another device; proven by the admin's own PIN on the server. */

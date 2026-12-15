@@ -25,6 +25,7 @@ create table if not exists config (key text primary key, value jsonb not null);
 const MIGRATIONS = [
   'alter table devices add column if not exists revoked boolean not null default false',
   'alter table devices add column if not exists kind text',
+  `create index if not exists docs_rx_visit_idx on docs ((data->>'visitId')) where type = 'rxitem'`,
 ];
 
 // Per server instance: schema checked once, server id read once.
@@ -87,9 +88,27 @@ async function write(q, doc, changedFields) {
   );
 }
 
+/**
+ * Two doctors can finish the same patient while one of them is out of signal.
+ * A new prescription line is put on hold when another device has already
+ * prescribed for this visit and the doctor's phone had not seen it yet
+ * (`knownItems` lists what it had seen). Pharmacy then checks before giving both.
+ */
+async function holdIfUnseenPrescription(q, change, deviceId) {
+  const f = change.fields || {};
+  if (change.type !== 'rxitem' || f.status !== 'reserved' || !f.visitId) return change;
+  const known = new Set(Array.isArray(f.knownItems) ? f.knownItems : []);
+  const { rows } = await q.query(`select id, data from docs where type = 'rxitem' and data->>'visitId' = $1`, [f.visitId]);
+  const other = rows.find((r) => r.id !== change.id && !known.has(r.id)
+    && (r.data.prescribedOn || r.data.updatedBy) !== deviceId && ['reserved', 'dispensed'].includes(r.data.status));
+  if (!other) return change;
+  return { ...change, fields: { ...f, status: 'held', heldBecause: other.data.prescribedBy || 'another doctor' } };
+}
+
 /** Apply one change inside a transaction; returns the number of conflicts recorded. */
 export async function applyChange(q, change, deviceId) {
   const existing = await loadDoc(q, change.id);
+  if (!existing) change = await holdIfUnseenPrescription(q, change, deviceId);
   const { doc, changed, changedFields, conflicts } = merge(existing, change, deviceId);
   if (changed) await write(q, doc, changedFields);
   for (const c of conflicts) {
@@ -150,6 +169,30 @@ export const handlers = {
     let seq = since;
     if (docs.length) seq = docs[docs.length - 1]._seq;
     return [200, { hubId: sid, applied: changes.length, docs, more, seq, time: Date.now() }];
+  },
+
+  /**
+   * Open a patient at a station. Decided here, one request at a time, so two
+   * people tapping the same patient at the same moment can't both get them.
+   * Returns { ok: true, claim } or { ok: false, holder } / { ok: false, station }.
+   */
+  async 'POST claim'(db, body) {
+    const denied = await gate(db, body);
+    if (denied) return denied;
+    if (!body.visitId || !body.station) return [400, { error: 'visitId and station required' }];
+    return db.tx(async (q) => {
+      await q.query('select pg_advisory_xact_lock(4242)');
+      const visit = await loadDoc(q, String(body.visitId));
+      if (!visit || visit.type !== 'visit') return [404, { error: 'Patient not on the server yet' }];
+      if (visit.station !== body.station) return [200, { ok: false, station: visit.station }];
+      const held = visit.claim;
+      const someoneElse = held && held.station === body.station && held.deviceId !== body.deviceId
+        && !(held.memberId && held.memberId === body.memberId);
+      if (someoneElse && !body.force) return [200, { ok: false, holder: held }];
+      const claim = { station: body.station, deviceId: body.deviceId, memberId: body.memberId || null, name: String(body.name || 'Someone').slice(0, 80), at: Date.now() };
+      await applyChange(q, { id: visit.id, type: 'visit', base: Infinity, fields: { claim }, ts: claim.at }, body.deviceId);
+      return [200, { ok: true, claim }];
+    });
   },
 
   async 'POST idblock'(db, body) {

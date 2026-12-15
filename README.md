@@ -24,6 +24,10 @@ everything is sent automatically when the connection is back.
    device: set it up with the clinic code.
 2. **Who’s working?** Tap your name, enter your PIN, pick your station.
 3. The screen locks after 2 minutes idle; your PIN unlocks it (“Not you?” lets someone else sign in).
+   **One patient, one person:** at Vitals, Doctor and Pharmacy nobody opens until you tap them, and they stay
+   open until you finish or close them. Others see *“With Dr …”* and are asked before taking over. If two doctors
+   still prescribe for one patient (one was out of signal), Pharmacy sees the second one on hold and can't
+   dispense until it's settled.
 4. Tap **your name** in the top bar to switch station, lock, or **sign out**. Sign out before handing a
    device to someone else. On your own phone, **Sign out and erase** removes all patient data from it.
 5. **Find patient** (top bar, every station) searches by name, card, phone or household and shows where the
@@ -84,10 +88,11 @@ npm run serve      # terminal 1: API + built app on :8080
 npm run dev        # terminal 2: hot-reloading app on :5173 (proxies /api)
 npm test           # server merge/sync tests (in-memory Postgres), dose maths, vitals flags
 npm run build && node test/e2e-offline.mjs   # browser test: 5 phones, one offline mid-clinic
+node test/e2e-safety.mjs                     # browser test: two doctors at once, urgent arrivals, double prescriptions
 ```
 
 ```
-api/[name].js        Vercel entry for /api/hello, pair, sync, idblock, backup
+api/[name].js        Vercel entry for /api/hello, pair, sync, claim, idblock, backup
 server/              merge logic, sync handlers, database connection, local server
 src/db/              phone database + sync engine
 src/lib/             clinical rules, records & stock, exports

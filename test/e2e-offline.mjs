@@ -137,6 +137,7 @@ try {
 
   // --- Doctor ---
   await doc.page.getByText('URGENT').first().waitFor();
+  await doc.page.getByText('Fatou Jallow').first().click();
   await doc.page.getByRole('button', { name: 'Hypertension', exact: true }).click();
   await doc.page.fill('#notes', 'BP still high. Advise less salt; recheck next clinic day.');
   await doc.page.getByPlaceholder('Add medicine from stock…').fill('amlo');
@@ -147,7 +148,7 @@ try {
   step('Doctor prescribed Amlodipine 5 mg × 30 (reserved)');
 
   // --- Pharmacy ---
-  await ph.page.getByText('Fatou Jallow').first().waitFor();
+  await ph.page.getByText('Fatou Jallow').first().click();
   await ph.page.getByText('Amlodipine 5 mg · 30 tab').waitFor();
   await shot(ph.page, '5-pharmacy');
   await ph.page.evaluate(() => { window.print = () => {}; });

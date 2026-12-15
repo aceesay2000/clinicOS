@@ -9,29 +9,31 @@ import {
 } from '../lib/clinical.js';
 import { Chips, Modal, useToast } from '../components/ui.jsx';
 import Queue from '../components/Queue.jsx';
+import OpenNotice from '../components/OpenNotice.jsx';
+import { useOpenVisit } from '../openVisit.js';
 import { PatientLine } from './Vitals.jsx';
 
 // Unfinished consults survive switching between patients (not reloads).
 const drafts = new Map();
 
-export default function Doctor({ device }) {
+export default function Doctor({ device, me }) {
   useDB();
-  const [selected, setSelected] = useState(null);
+  const o = useOpenVisit('doctor', device, me);
+  const { visit } = o;
   const queue = M.queue('doctor');
-  const visit = db.get(selected) || queue[0];
   const urgent = queue.filter((v) => v.urgent).length;
 
   return (
     <div className="split">
       <aside>
-        <Queue station="doctor" selected={visit?.id} onSelect={setSelected}
+        <Queue station="doctor" selected={visit?.id} onSelect={o.open} device={device} me={me}
           renderMeta={(v) => v.urgent ? v.urgentReason || 'Urgent' : (v.complaints || []).join(' · ')} />
         <div className="small muted" style={{ padding: 14 }}>{queue.length} waiting · {urgent} urgent</div>
       </aside>
       <section>
         {visit
-          ? <Consult key={visit.id} visit={visit} doctor={device.name} onDone={() => setSelected(null)} />
-          : <div className="empty">Nobody waiting for the doctor.</div>}
+          ? <><OpenNotice o={o} /><Consult key={visit.id} visit={visit} doctor={device.name} deviceId={device.deviceId} o={o} /></>
+          : <div className="empty">{queue.length ? 'Tap a patient in the list to start.' : 'Nobody waiting for the doctor.'}</div>}
       </section>
     </div>
   );
@@ -47,7 +49,7 @@ function alternativesFor(m) {
   return prescribable().filter((x) => x.id !== m.id && (names.includes(x.name.toLowerCase()) || names.includes(medName(x).toLowerCase())));
 }
 
-function Consult({ visit, doctor, onDone }) {
+function Consult({ visit, doctor, deviceId, o }) {
   const toast = useToast();
   const patient = M.patientOf(visit);
   const vitals = M.vitalsFor(visit.id) || {};
@@ -89,14 +91,17 @@ function Consult({ visit, doctor, onDone }) {
   const setItem = (idx, patch) => update({ items: d.items.map((x, i) => (i === idx ? { ...x, ...patch } : x)) });
   const removeItem = (idx) => update({ items: d.items.filter((_, i) => i !== idx) });
 
+  const already = M.rxItems(visit.id).filter((i) => ['reserved', 'dispensed', 'held'].includes(i.status));
+
   const finish = async () => {
+    if (!o.canFinish()) return;
     setSaving(true);
     try {
       const diagnoses = [...d.diagnoses.filter((x) => x !== '+ Other'), ...(d.other.trim() ? [d.other.trim()] : [])];
-      await M.finishConsult(visit, { diagnoses, notes: d.notes, referral: d.referral }, d.items, doctor);
+      await M.finishConsult(visit, { diagnoses, notes: d.notes, referral: d.referral }, d.items, doctor, deviceId);
       drafts.delete(visit.id);
       toast(d.items.length ? `${visit.clinicId} sent to Pharmacy · stock reserved` : `${visit.clinicId} finished`);
-      onDone();
+      o.done();
     } finally {
       setSaving(false);
     }
@@ -150,6 +155,11 @@ function Consult({ visit, doctor, onDone }) {
             <h3>Prescription</h3>
             <MedicinePicker onPick={addMed} />
           </div>
+          {already.length > 0 && (
+            <div className="banner amber" style={{ marginTop: 10, color: 'var(--ink)' }}>
+              <span><b>Already prescribed today:</b> {already.map((i) => `${medName(db.get(i.medicineId))} ×${i.qty} (${i.prescribedBy || 'doctor'})`).join(', ')}. Anything you add is given as well.</span>
+            </div>
+          )}
           {lines.length === 0 && <p className="muted small">No medicines yet. Finishing without medicines sends the patient home.</p>}
           {lines.length > 0 && (
             <table className="t" style={{ marginTop: 8 }}>
@@ -193,7 +203,7 @@ function Consult({ visit, doctor, onDone }) {
 
         <div className="row" style={{ justifyContent: 'space-between', marginTop: 18 }}>
           <button className="btn" onClick={() => setRefer(true)}>Refer to hospital</button>
-          <button className="btn primary" style={{ minWidth: 280 }} disabled={saving || blocked} onClick={finish}>
+          <button className="btn primary" style={{ minWidth: 280 }} disabled={saving || blocked || o.locked} onClick={finish}>
             {d.items.length ? 'Finish · send to Pharmacy' : 'Finish · patient goes home'}
           </button>
         </div>

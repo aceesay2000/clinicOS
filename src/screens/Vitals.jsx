@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import * as db from '../db/local.js';
 import { useDB } from '../hooks.js';
 import * as M from '../lib/model.js';
 import { VITAL_FIELDS, ageLabel, ageOf, bpText, redFlags, vitalFlag } from '../lib/clinical.js';
 import { Seg, useToast } from '../components/ui.jsx';
 import Queue from '../components/Queue.jsx';
+import OpenNotice from '../components/OpenNotice.jsx';
+import { useOpenVisit } from '../openVisit.js';
 
 const NUM_KEYS = VITAL_FIELDS.map((f) => f.key);
 const blank = () => Object.fromEntries([...NUM_KEYS, 'rdt', 'note'].map((k) => [k, '']));
@@ -20,23 +21,25 @@ export function PatientLine({ visit, patient }) {
   );
 }
 
-export default function Vitals() {
+export default function Vitals({ device, me }) {
   useDB();
-  const [selected, setSelected] = useState(null);
-  const queue = M.queue('vitals');
-  const visit = db.get(selected) || queue[0];
+  const o = useOpenVisit('vitals', device, me);
+  const { visit } = o;
+  const waiting = M.queue('vitals').length;
 
   return (
     <div className="split">
-      <aside><Queue station="vitals" selected={visit?.id} onSelect={setSelected} /></aside>
+      <aside><Queue station="vitals" selected={visit?.id} onSelect={o.open} device={device} me={me} /></aside>
       <section>
-        {visit ? <VitalsForm key={visit.id} visit={visit} onSent={() => setSelected(null)} /> : <div className="empty">Nobody waiting for vitals.</div>}
+        {visit
+          ? <><OpenNotice o={o} /><VitalsForm key={visit.id} visit={visit} o={o} /></>
+          : <div className="empty">{waiting ? 'Tap a patient in the list to start.' : 'Nobody waiting for vitals.'}</div>}
       </section>
     </div>
   );
 }
 
-function VitalsForm({ visit, onSent }) {
+function VitalsForm({ visit, o }) {
   const toast = useToast();
   const patient = M.patientOf(visit);
   const age = ageOf(patient);
@@ -53,13 +56,14 @@ function VitalsForm({ visit, onSent }) {
   const urgent = manualUrgent || (flags.length > 0 && !notUrgent);
 
   const send = async () => {
+    if (!o.canFinish()) return;
     setSaving(true);
     try {
       const clean = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, NUM_KEYS.includes(k) && x !== '' ? Number(x) : x]));
       const reason = manualUrgent ? 'Marked urgent by nurse' : flags.length ? `Out of range: ${flags.map((f) => f.label).join(', ')}` : '';
       await M.saveVitals(visit, clean, { urgent, urgentReason: reason, send: true });
       toast(`${visit.clinicId} sent to Doctor${urgent ? ' (urgent)' : ''}`);
-      onSent();
+      o.done();
     } finally {
       setSaving(false);
     }
@@ -137,7 +141,7 @@ function VitalsForm({ visit, onSent }) {
 
       <div className="row" style={{ justifyContent: 'space-between', marginTop: 20 }}>
         {!showNote ? <button className="btn" onClick={() => setShowNote(true)}>Add note for doctor</button> : <span />}
-        <button className="btn primary" style={{ minWidth: 280 }} disabled={saving} onClick={send}>
+        <button className="btn primary" style={{ minWidth: 280 }} disabled={saving || o.locked} onClick={send}>
           Send to Doctor{urgent ? ' (urgent)' : ''}
         </button>
       </div>
