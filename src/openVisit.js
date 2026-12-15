@@ -16,7 +16,16 @@ const label = (id) => STATIONS.find((s) => s.id === id)?.label || id;
 export function useOpenVisit(station, device, me) {
   const toast = useToast();
   const confirm = useConfirm();
-  const [openId, setOpenId] = useState(null);
+  // Remembered on the device, so the same patient is open again after a lock or reload.
+  const openKey = `open:${station}:${me.id}`;
+  const [openId, setOpen] = useState(() => {
+    const id = db.getDraft(openKey)?.value;
+    return id && db.get(id)?.station === station ? id : null;
+  });
+  const setOpenId = (id) => {
+    setOpen(id);
+    id ? db.saveDraft(openKey, id) : db.dropDraft(openKey);
+  };
   const [checking, setChecking] = useState(false);
   const visit = (openId && db.get(openId)) || null;
   const holder = visit && M.heldByOther(visit, device, me);

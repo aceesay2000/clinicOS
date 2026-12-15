@@ -11,9 +11,10 @@ const browser = await chromium.launch();
 const step = (m) => console.log('✓', m);
 const check = (ok, m) => { if (!ok) throw new Error(m); };
 
-async function device(name, phone = true) {
+async function device(name, phone = true, fakeClock = false) {
   const ctx = await browser.newContext(phone ? { viewport: { width: 390, height: 780 }, isMobile: true, hasTouch: true } : { viewport: { width: 1280, height: 860 } });
   const page = await ctx.newPage();
+  if (fakeClock) { await page.clock.install(); await page.clock.resume(); }
   page.on('pageerror', (e) => { console.error(`[${name}]`, e.message); process.exitCode = 1; });
   await page.addInitScript(() => { window.print = () => {}; });
   await page.goto(BASE);
@@ -162,6 +163,78 @@ try {
   }
   await admin.waitForFunction(() => [...document.querySelectorAll('tr')].some((r) => r.textContent.includes('Amlodipine 5 mg') && r.children[3]?.textContent === '120'), null, { timeout: 20000 });
   step('both doctors finished the list: 8 patients, 8 prescriptions, no doubles');
+  // --- Unsent work survives the lock screen and a reload ---
+  const back = async (p, who1, digits, station) => {
+    await p.getByText(`Welcome back, ${who1}`).waitFor();
+    await pin(p, digits);
+    if (station) await p.getByRole('button', { name: new RegExp('^' + station) }).click();
+  };
+  const v2 = await device('Vitals phone 2', true, true);
+  await signIn(v2.page, 'Isa', '3690', 'Vitals');
+  await row(v2.page, who(9)).click();
+  await v2.page.fill('#temp', '38.2');
+  await v2.page.fill('#weight', '22');
+  await v2.page.getByRole('button', { name: 'Positive', exact: true }).click();
+  await v2.page.clock.fastForward(5 * 60000);
+  check((await v2.page.inputValue('#temp')) === '38.2', 'Vitals locked too early');
+  await v2.page.clock.fastForward(6 * 60000);
+  await back(v2.page, 'Isa', '3690', 'Vitals');
+  await v2.page.getByText('Your unsent work was kept').waitFor();
+  check((await v2.page.inputValue('#temp')) === '38.2' && (await v2.page.inputValue('#weight')) === '22', 'vitals lost after the lock');
+  check(await v2.page.getByRole('button', { name: 'Positive', exact: true }).getAttribute('aria-pressed') === 'true', 'malaria test result lost after the lock');
+  await v2.ctx.setOffline(true);
+  await v2.page.reload();
+  await back(v2.page, 'Isa', '3690', 'Vitals');
+  await v2.page.getByRole('heading', { name: new RegExp(who(9)) }).waitFor();
+  check((await v2.page.inputValue('#temp')) === '38.2', 'vitals lost after an offline reload');
+  await v2.ctx.setOffline(false);
+  await v2.page.getByRole('button', { name: /^Send to Doctor/ }).click();
+  step('Vitals: open patient and typed values kept through a lock and an offline reload');
+
+  await row(d1.page, who(9)).click();
+  await d1.page.fill('#notes', 'half-written note');
+  await d1.page.getByRole('button', { name: 'Malaria', exact: true }).click();
+  await d1.page.getByPlaceholder('Add medicine from stock…').fill('Paracetamol 500');
+  await d1.page.locator('.qitem', { hasText: 'Paracetamol 500 mg' }).click();
+  await d1.page.reload();
+  await back(d1.page, 'Dr', '2580', 'Doctor');
+  await d1.page.locator('section h2', { hasText: who(9) }).waitFor();
+  check((await d1.page.inputValue('#notes')) === 'half-written note', 'doctor notes lost after reload');
+  check(await d1.page.locator('table.t', { hasText: 'Paracetamol 500 mg' }).count(), 'unsent prescription lost after reload');
+  step('Doctor: patient, notes, diagnosis and unsent prescription kept through a reload');
+
+  // Someone else on the same device never sees that draft.
+  await d1.page.locator('header .station-pill').click();
+  await d1.page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await signIn(d1.page, 'Dr Two', '2581', 'Doctor');
+  await row(d1.page, who(9)).click();
+  await d1.page.locator('#notes').waitFor();
+  check((await d1.page.inputValue('#notes')) === '', 'one doctor’s unsent notes were shown to another');
+  step('another doctor on the same phone starts blank');
+
+  // Work sent by someone else is never overwritten by an older draft.
+  await d1.page.fill('#notes', 'final note by Dr Two');
+  await d1.page.getByRole('button', { name: 'Finish · patient goes home' }).click();
+  await admin.getByRole('button', { name: /Find patient/ }).click();
+  await admin.getByLabel('Search patients').fill(who(9));
+  await admin.locator('.modal .qitem', { hasText: who(9) }).click();
+  await admin.getByText('final note by Dr Two').waitFor({ timeout: 15000 });
+  await admin.locator('.modal .chip', { hasText: 'Doctor' }).click();
+  await admin.getByRole('button', { name: 'Close', exact: true }).click();
+  await d1.page.locator('header .station-pill').click();
+  await d1.page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await signIn(d1.page, 'Dr One', '2580', 'Doctor');
+  await row(d1.page, who(9)).click();
+  await d1.page.locator('#notes').waitFor();
+  check((await d1.page.inputValue('#notes')) === 'final note by Dr Two', 'an old draft hid the note that was sent');
+  step('an older draft never replaces what another doctor already sent');
+
+  await reg.fill('#name', 'Half Typed');
+  await reg.fill('#age', '41');
+  await reg.reload();
+  await back(reg, 'Awa', '1357');
+  check((await reg.inputValue('#name')) === 'Half Typed' && (await reg.inputValue('#age')) === '41', 'registration form lost after reload');
+  step('Registration: half-filled form kept through a reload');
   console.log('\nSAFETY E2E PASSED');
 } catch (err) {
   console.error('\nSAFETY E2E FAILED:', err.message);

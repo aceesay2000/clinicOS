@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import * as db from '../db/local.js';
 import { useDB } from '../hooks.js';
 import * as M from '../lib/model.js';
 import { COMPLAINTS, ageLabel, parseAge } from '../lib/clinical.js';
@@ -7,17 +8,20 @@ import { Chips, QR, Scanner, Seg, SyncBadge, useConfirm, useToast } from '../com
 
 const EMPTY = { name: '', sex: '', ageText: '', phone: '', household: '', village: '', guardian: '' };
 
-export default function Registration() {
+export default function Registration({ me }) {
   useDB();
+  // A half-filled form comes back after a lock or reload (same person, this device).
+  const draftKey = `registration:${me.id}`;
+  const [draft] = useState(() => db.getDraft(draftKey)?.value);
   const toast = useToast();
   const confirm = useConfirm();
   const s = M.settings();
   const [q, setQ] = useState('');
-  const [form, setForm] = useState(EMPTY);
-  const [complaints, setComplaints] = useState([]);
-  const [consent, setConsent] = useState(false);
-  const [existing, setExisting] = useState(null); // patient chosen from search
-  const [cardNo, setCardNo] = useState('');
+  const [form, setForm] = useState(draft?.form || EMPTY);
+  const [complaints, setComplaints] = useState(draft?.complaints || []);
+  const [consent, setConsent] = useState(!!draft?.consent);
+  const [existing, setExisting] = useState(() => (draft?.existingId && db.get(draft.existingId)) || null); // patient chosen from search
+  const [cardNo, setCardNo] = useState(draft?.cardNo || '');
   const [suggested, setSuggested] = useState(null);
   const [left, setLeft] = useState(0);
   const [errors, setErrors] = useState({});
@@ -36,6 +40,12 @@ export default function Registration() {
   useEffect(() => {
     refreshNumber().then((n) => n && setCardNo((c) => c || String(n)));
   }, []);
+
+  useEffect(() => {
+    const started = existing || complaints.length || consent || Object.values(form).some(Boolean);
+    if (started) db.saveDraft(draftKey, { form, complaints, consent, existingId: existing?.id || null, cardNo });
+    else db.dropDraft(draftKey);
+  }, [form, complaints, consent, existing, cardNo]);
 
   const results = M.searchPatients(q);
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target ? e.target.value : e }));

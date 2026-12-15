@@ -19,7 +19,8 @@ import Report from './screens/Report.jsx';
 import Team from './screens/Team.jsx';
 import Admin from './screens/Admin.jsx';
 
-const IDLE_LOCK_MS = 2 * 60 * 1000;
+// Vitals and Doctor spend minutes with the patient, not the screen.
+const lockAfterMs = (station) => (station === 'vitals' || station === 'doctor' ? 10 : 2) * 60 * 1000;
 
 const VIEWS = {
   board: ['Clinic lead', Board],
@@ -74,13 +75,13 @@ export default function App() {
     try { localStorage.setItem('theme', theme); } catch { /* private mode */ }
   }, [theme]);
 
-  // Lock after 2 minutes without a touch; the same person unlocks with their PIN.
+  // Lock after a while without a touch; the same person unlocks with their PIN.
   useEffect(() => {
     if (!session || locked) return;
     let t;
     const reset = () => {
       clearTimeout(t);
-      t = setTimeout(lock, IDLE_LOCK_MS);
+      t = setTimeout(lock, lockAfterMs(session.station));
     };
     const evs = ['pointerdown', 'keydown', 'scroll'];
     evs.forEach((e) => window.addEventListener(e, reset, { passive: true }));

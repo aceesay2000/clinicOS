@@ -11,10 +11,8 @@ import { Chips, Modal, useToast } from '../components/ui.jsx';
 import Queue from '../components/Queue.jsx';
 import OpenNotice from '../components/OpenNotice.jsx';
 import { useOpenVisit } from '../openVisit.js';
+import { Restored, useDraft } from '../drafts.jsx';
 import { PatientLine } from './Vitals.jsx';
-
-// Unfinished consults survive switching between patients (not reloads).
-const drafts = new Map();
 
 export default function Doctor({ device, me }) {
   useDB();
@@ -32,7 +30,7 @@ export default function Doctor({ device, me }) {
       </aside>
       <section>
         {visit
-          ? <><OpenNotice o={o} /><Consult key={visit.id} visit={visit} doctor={device.name} deviceId={device.deviceId} o={o} /></>
+          ? <><OpenNotice o={o} /><Consult key={visit.id} visit={visit} doctor={device.name} deviceId={device.deviceId} o={o} me={me} /></>
           : <div className="empty">{queue.length ? 'Tap a patient in the list to start.' : 'Nobody waiting for the doctor.'}</div>}
       </section>
     </div>
@@ -49,22 +47,17 @@ function alternativesFor(m) {
   return prescribable().filter((x) => x.id !== m.id && (names.includes(x.name.toLowerCase()) || names.includes(medName(x).toLowerCase())));
 }
 
-function Consult({ visit, doctor, deviceId, o }) {
+function Consult({ visit, doctor, deviceId, o, me }) {
   const toast = useToast();
   const patient = M.patientOf(visit);
   const vitals = M.vitalsFor(visit.id) || {};
   const age = ageOf(patient);
   const prev = M.consultFor(visit.id);
-  const [d, setD] = useState(() => drafts.get(visit.id) || {
+  const [d, update, draft] = useDraft('consult', visit.id, me.id, () => ({
     diagnoses: prev?.diagnoses || [], notes: prev?.notes || '', other: '', referral: prev?.referral || null, items: [],
-  });
+  }), prev?.updatedAt);
   const [refer, setRefer] = useState(false);
   const [saving, setSaving] = useState(false);
-  const update = (patch) => setD((s) => {
-    const next = { ...s, ...patch };
-    drafts.set(visit.id, next);
-    return next;
-  });
 
   if (!patient) return <div className="empty">Patient record not synced yet.</div>;
 
@@ -99,7 +92,7 @@ function Consult({ visit, doctor, deviceId, o }) {
     try {
       const diagnoses = [...d.diagnoses.filter((x) => x !== '+ Other'), ...(d.other.trim() ? [d.other.trim()] : [])];
       await M.finishConsult(visit, { diagnoses, notes: d.notes, referral: d.referral }, d.items, doctor, deviceId);
-      drafts.delete(visit.id);
+      draft.clear();
       toast(d.items.length ? `${visit.clinicId} sent to Pharmacy · stock reserved` : `${visit.clinicId} finished`);
       o.done();
     } finally {
@@ -141,6 +134,7 @@ function Consult({ visit, doctor, deviceId, o }) {
       </div>
 
       <div>
+        <Restored show={draft.restored} />
         <span className="label">Diagnosis</span>
         <Chips options={[...DIAGNOSES, '+ Other']} value={d.diagnoses} onChange={(v) => update({ diagnoses: v })} />
         {d.diagnoses.includes('+ Other') && (
