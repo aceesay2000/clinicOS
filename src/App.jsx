@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import * as db from './db/local.js';
 import * as sync from './db/sync.js';
 import { useDB, useSyncStatus } from './hooks.js';
-import { dayIsStale, localDay, saveSettings, settings } from './lib/model.js';
+import { dayIsStale, localDay, releaseClaims, saveSettings, settings } from './lib/model.js';
 import { ROLES } from './lib/clinical.js';
 import * as T from './lib/team.js';
 import { Modal, SyncBadge, ToastProvider, useConfirm } from './components/ui.jsx';
@@ -121,6 +121,8 @@ export default function App() {
   }
 
   async function signOut({ erase } = {}) {
+    // Hand back any open patient. Not when erasing: that only runs once everything has synced.
+    if (!erase) await releaseClaims(device.deviceId);
     db.setUserId(null);
     sync.setPresence({});
     await db.setMeta('session', { station: session?.station });

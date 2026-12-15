@@ -5,7 +5,7 @@ import { STATIONS, ageLabel } from '../lib/clinical.js';
 import { Scanner, useConfirm, useToast } from './ui.jsx';
 
 /** Left-hand waiting list shared by Vitals and Doctor. */
-export default function Queue({ station, selected, onSelect, renderMeta }) {
+export default function Queue({ station, selected, onSelect, renderMeta, device, me }) {
   useNow();
   const toast = useToast();
   const confirm = useConfirm();
@@ -38,6 +38,7 @@ export default function Queue({ station, selected, onSelect, renderMeta }) {
       <div style={{ flex: 1 }}>
         {list.map((v) => {
           const p = M.patientOf(v);
+          const other = M.heldByOther(v, device, me);
           return (
             <button key={v.id} className={'qitem' + (v.id === selected ? ' on' : v.urgent ? ' urgent' : '')} onClick={() => onSelect(v.id)}>
               <div className="row" style={{ justifyContent: 'space-between' }}>
@@ -46,6 +47,7 @@ export default function Queue({ station, selected, onSelect, renderMeta }) {
               </div>
               <div>{p?.name} · {p?.sex} · {ageLabel(p)}</div>
               <div className="meta">{renderMeta ? renderMeta(v) : (v.complaints || []).join(' · ')}</div>
+              {other && <div className="small amber-text"><b>With {other.name}</b></div>}
             </button>
           );
         })}

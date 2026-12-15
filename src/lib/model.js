@@ -136,6 +136,20 @@ export function queue(station) {
 
 export const minutesSince = (t) => (t ? Math.max(0, Math.floor((db.now() - t) / 60000)) : 0);
 
+// ---------- who has which patient ----------
+
+/** The claim on this visit if someone *else* has the patient open at this station. */
+export function heldByOther(visit, device, me) {
+  const c = visit?.claim;
+  if (!c || c.station !== visit.station || c.deviceId === device.deviceId) return null;
+  return c.memberId && c.memberId === me?.id ? null : c;
+}
+
+/** Hand back every patient this device has open (signing out). */
+export async function releaseClaims(deviceId) {
+  for (const v of visitsToday()) if (v.claim?.deviceId === deviceId) await db.put('visit', v.id, { claim: null });
+}
+
 // ---------- stock ----------
 
 /** medicineId -> { onHand, reserved, available } */
@@ -179,7 +193,7 @@ function event(visitId, station, kind) {
 
 export async function moveTo(visit, station, fields = {}) {
   if (visit.station && visit.station !== station) await event(visit.id, visit.station, 'finished');
-  await db.put('visit', visit.id, { station, stationSince: db.now(), ...fields });
+  await db.put('visit', visit.id, { station, stationSince: db.now(), claim: null, ...fields });
   await event(visit.id, station, 'arrived');
 }
 
@@ -206,7 +220,9 @@ export async function saveVitals(visit, vitals, { urgent, urgentReason, send }) 
  * Doctor finishes: notes are saved, prescribed quantities are reserved
  * against stock, and the order appears on the pharmacy list.
  */
-export async function finishConsult(visit, consult, items, doctor) {
+export async function finishConsult(visit, consult, items, doctor, deviceId) {
+  // What this phone already knew about, so the server can spot a second, unseen prescription.
+  const knownItems = rxItems(visit.id).map((i) => i.id);
   await db.put('consult', 'consult:' + visit.id, { visitId: visit.id, ...consult, doctor, finishedAt: db.now() });
   for (const it of items) {
     const m = db.get(it.medicineId);
@@ -214,7 +230,7 @@ export async function finishConsult(visit, consult, items, doctor) {
     const saved = await db.put('rxitem', it.id || null, {
       visitId: visit.id, medicineId: it.medicineId, amount: it.amount, perDay: it.perDay,
       days: it.days, slot: it.slot || 'morning', qty, status: 'reserved', note: it.note || '',
-      prescribedBy: doctor, overrideReason: it.overrideReason || '',
+      prescribedBy: doctor, overrideReason: it.overrideReason || '', prescribedOn: deviceId || null, knownItems,
     });
     await movement(it.medicineId, 'reserved', qty, 0, { visitId: visit.id, itemId: saved.id });
   }
@@ -230,6 +246,16 @@ export async function substitute(item, newMedicineId, qty, reason) {
     medicineId: newMedicineId, qty: Number(qty), substituted: true, subReason: reason,
   });
   await movement(newMedicineId, 'reserved', Number(qty), 0, { visitId: item.visitId, itemId: item.id, reason });
+}
+
+/** A prescription the server put on hold: give it as well, or cancel it. */
+export async function resolveHeld(visit, keep, by) {
+  for (const it of rxItems(visit.id)) {
+    if (it.status !== 'held') continue;
+    await db.put('rxitem', it.id, { status: keep ? 'reserved' : 'released', heldResolvedBy: by });
+    if (!keep) await movement(it.medicineId, 'released', it.qty, 0, { visitId: visit.id, itemId: it.id, reason: 'Second prescription cancelled' });
+  }
+  if (keep) await setPacked(visit, false);
 }
 
 export async function setPacked(visit, packed) {

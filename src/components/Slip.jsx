@@ -32,7 +32,7 @@ export default function Slip({ visit }) {
   const s = M.settings();
   const p = M.patientOf(visit);
   const c = M.consultFor(visit.id);
-  const items = M.rxItems(visit.id).filter((i) => i.status !== 'released');
+  const items = M.rxItems(visit.id).filter((i) => i.status !== 'released' && i.status !== 'held');
   const dateText = new Date(visit.day + 'T12:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
   return (
     <>
@@ -81,7 +81,7 @@ export default function Slip({ visit }) {
 function ReferralLetter({ visit, patient, consult }) {
   const s = M.settings();
   const vit = M.vitalsFor(visit.id) || {};
-  const meds = M.rxItems(visit.id).filter((i) => i.status !== 'released').map((i) => `${medName(db.get(i.medicineId))} — ${doseText(i, db.get(i.medicineId))}`);
+  const meds = M.rxItems(visit.id).filter((i) => i.status !== 'released' && i.status !== 'held').map((i) => `${medName(db.get(i.medicineId))} — ${doseText(i, db.get(i.medicineId))}`);
   return (
     <div className="letter">
       <h2 style={{ margin: 0 }}>{s.clinicName} — Referral letter</h2>

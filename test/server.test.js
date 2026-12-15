@@ -139,3 +139,35 @@ test('only an active admin with the right PIN can remove a device; removed devic
   assert.equal((await call('sync', { deviceId: 'B', token: again.token })).status, 200);
   assert.equal((await a.sync()).docs.find((d) => d.id === 'device:B').revoked, false, 'shows as active again');
 });
+
+test('two devices opening the same patient: only one gets them, unless taking over', async () => {
+  const { phone, call } = await setup();
+  const a = await phone('A'), b = await phone('B');
+  await a.sync([{ id: 'v1', type: 'visit', base: 0, fields: { station: 'doctor', day: '2027-01-02' }, ts: 1 }]);
+  const claim = (p, id, extra = {}) => call('claim', { deviceId: id, token: p.token, visitId: 'v1', station: 'doctor', memberId: 'm-' + id, name: 'Dr ' + id, ...extra });
+  const both = await Promise.all([claim(a, 'A'), claim(b, 'B')]);
+  assert.equal(both.filter((r) => r.ok).length, 1, 'exactly one wins');
+  const loser = both[0].ok ? 'B' : 'A';
+  const p = { A: a, B: b };
+  assert.equal(both.find((r) => !r.ok).holder.deviceId, loser === 'A' ? 'B' : 'A');
+  assert.equal((await claim(p[loser], loser, { force: true })).ok, true, 'can take over on purpose');
+  assert.equal((await claim(a, 'A', { station: 'pharmacy' })).station, 'doctor', 'says where the patient really is');
+  // The same person on a second device is not locked out of their own patient.
+  assert.equal((await claim(p[loser === 'A' ? 'B' : 'A'], loser === 'A' ? 'B' : 'A', { memberId: 'm-' + loser })).ok, true);
+});
+
+test('a second prescription the doctor had not seen is put on hold', async () => {
+  const { phone } = await setup();
+  const a = await phone('A'), b = await phone('B');
+  const rx = (id, dev, knownItems = []) => ({ id, type: 'rxitem', base: 0, ts: Date.now(),
+    fields: { visitId: 'v1', medicineId: 'm1', qty: 30, status: 'reserved', prescribedBy: 'Dr ' + dev, prescribedOn: dev, knownItems } });
+  await a.sync([rx('i1', 'A'), rx('i2', 'A')]);
+  await b.sync([rx('i3', 'B')]);
+  await b.sync([rx('i4', 'B', ['i1', 'i2', 'i3'])]);
+  const docs = Object.fromEntries((await a.sync()).docs.concat((await (await phone('R')).sync()).docs).map((d) => [d.id, d]));
+  assert.equal(docs.i1.status, 'reserved');
+  assert.equal(docs.i2.status, 'reserved', 'several lines from one doctor are fine');
+  assert.equal(docs.i3.status, 'held');
+  assert.equal(docs.i3.heldBecause, 'Dr A');
+  assert.equal(docs.i4.status, 'reserved', 'a doctor who saw the first prescription may add to it');
+});
