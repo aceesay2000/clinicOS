@@ -6,6 +6,7 @@ import { Seg, useToast } from '../components/ui.jsx';
 import Queue from '../components/Queue.jsx';
 import OpenNotice from '../components/OpenNotice.jsx';
 import { useOpenVisit } from '../openVisit.js';
+import { Restored, useDraft } from '../drafts.jsx';
 
 const NUM_KEYS = VITAL_FIELDS.map((f) => f.key);
 const blank = () => Object.fromEntries([...NUM_KEYS, 'rdt', 'note'].map((k) => [k, '']));
@@ -32,26 +33,30 @@ export default function Vitals({ device, me }) {
       <aside><Queue station="vitals" selected={visit?.id} onSelect={o.open} device={device} me={me} /></aside>
       <section>
         {visit
-          ? <><OpenNotice o={o} /><VitalsForm key={visit.id} visit={visit} o={o} /></>
+          ? <><OpenNotice o={o} /><VitalsForm key={visit.id} visit={visit} o={o} me={me} /></>
           : <div className="empty">{waiting ? 'Tap a patient in the list to start.' : 'Nobody waiting for vitals.'}</div>}
       </section>
     </div>
   );
 }
 
-function VitalsForm({ visit, o }) {
+function VitalsForm({ visit, o, me }) {
   const toast = useToast();
   const patient = M.patientOf(visit);
   const age = ageOf(patient);
-  const [v, setV] = useState(() => ({ ...blank(), ...stripMeta(M.vitalsFor(visit.id)) }));
-  const [notUrgent, setNotUrgent] = useState(false);
-  const [manualUrgent, setManualUrgent] = useState(!!visit.urgent && !visit.urgentReason?.startsWith('Out of range'));
+  const saved = M.vitalsFor(visit.id);
+  const [d, update, draft] = useDraft('vitals', visit.id, me.id, () => ({
+    v: { ...blank(), ...stripMeta(saved) },
+    notUrgent: false,
+    manualUrgent: !!visit.urgent && !visit.urgentReason?.startsWith('Out of range'),
+  }), saved?.updatedAt);
+  const { v, notUrgent, manualUrgent } = d;
   const [showNote, setShowNote] = useState(!!v.note);
   const [saving, setSaving] = useState(false);
 
   if (!patient) return <div className="empty">Patient record not synced yet.</div>;
 
-  const set = (k) => (e) => setV((s) => ({ ...s, [k]: e.target ? e.target.value : e }));
+  const set = (k) => (e) => update({ v: { ...v, [k]: e.target ? e.target.value : e } });
   const flags = redFlags(v, age);
   const urgent = manualUrgent || (flags.length > 0 && !notUrgent);
 
@@ -63,6 +68,7 @@ function VitalsForm({ visit, o }) {
       const reason = manualUrgent ? 'Marked urgent by nurse' : flags.length ? `Out of range: ${flags.map((f) => f.label).join(', ')}` : '';
       await M.saveVitals(visit, clean, { urgent, urgentReason: reason, send: true });
       toast(`${visit.clinicId} sent to Doctor${urgent ? ' (urgent)' : ''}`);
+      draft.clear();
       o.done();
     } finally {
       setSaving(false);
@@ -87,6 +93,7 @@ function VitalsForm({ visit, o }) {
     <div style={{ maxWidth: 860 }}>
       <h1>{patient.name} <span className="muted mono" style={{ fontWeight: 500 }}>· {visit.clinicId}</span></h1>
       <PatientLine visit={visit} patient={patient} />
+      <Restored show={draft.restored} />
 
       <div className="grid4">
         <div className="field">
@@ -121,12 +128,12 @@ function VitalsForm({ visit, o }) {
             <b>{flags.length} value{flags.length > 1 ? 's' : ''} out of range</b> ({flags.map((f) => f.label).join(', ')}).{' '}
             {notUrgent ? 'Marked not urgent by nurse.' : 'This patient will go to the front of the doctor queue.'}
           </span>
-          <button className="btn sm" onClick={() => setNotUrgent(!notUrgent)}>{notUrgent ? 'Make urgent' : 'Not urgent'}</button>
+          <button className="btn sm" onClick={() => update({ notUrgent: !notUrgent })}>{notUrgent ? 'Make urgent' : 'Not urgent'}</button>
         </div>
       )}
       {!flags.length && (
         <div className="row" style={{ margin: '12px 0' }}>
-          <button className={'btn' + (manualUrgent ? ' danger' : '')} onClick={() => setManualUrgent(!manualUrgent)} aria-pressed={manualUrgent}>
+          <button className={'btn' + (manualUrgent ? ' danger' : '')} onClick={() => update({ manualUrgent: !manualUrgent })} aria-pressed={manualUrgent}>
             {manualUrgent ? '✓ Urgent — tap to undo' : 'Mark urgent'}
           </button>
         </div>

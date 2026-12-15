@@ -23,7 +23,7 @@ everything is sent automatically when the connection is back.
 1. Volunteers open the clinic’s web address in Chrome (and tap *Add to Home screen*). First time on a
    device: set it up with the clinic code.
 2. **Who’s working?** Tap your name, enter your PIN, pick your station.
-3. The screen locks after 2 minutes idle; your PIN unlocks it (“Not you?” lets someone else sign in).
+3. The screen locks after 2 minutes idle (10 at Vitals and Doctor) and keeps what you had typed; your PIN unlocks it (“Not you?” lets someone else sign in).
    **One patient, one person:** at Vitals, Doctor and Pharmacy nobody opens until you tap them, and they stay
    open until you finish or close them. Others see *“With Dr …”* and are asked before taking over. If two doctors
    still prescribe for one patient (one was out of signal), Pharmacy sees the second one on hold and can't

@@ -60,6 +60,7 @@ export async function openDB() {
   }
   const all = await req(idb.transaction('docs').objectStore('docs').getAll());
   for (const d of all) docs.set(d.id, d);
+  await loadDrafts();
   // Ask the browser not to evict our data under storage pressure.
   navigator.storage?.persist?.().catch(() => {});
   notify();
@@ -112,6 +113,33 @@ export async function setMeta(key, value) {
   const tx = idb.transaction('meta', 'readwrite');
   tx.objectStore('meta').put(value, key);
   await done(tx);
+}
+
+// ---------- unsent work ----------
+// What someone has typed but not sent yet. Kept on this device only, saved on
+// every change, so a locked screen, a reload or a flat battery doesn't lose it.
+
+const DRAFT_DAYS = 2;
+let drafts = {};
+
+async function loadDrafts() {
+  const saved = (await getMeta('drafts')) || {};
+  const oldest = Date.now() - DRAFT_DAYS * 86400000;
+  drafts = Object.fromEntries(Object.entries(saved).filter(([, d]) => d.savedAt > oldest));
+}
+
+const writeDrafts = () => setMeta('drafts', drafts).catch(() => {});
+
+export const getDraft = (key) => drafts[key];
+export function saveDraft(key, value) {
+  drafts = { ...drafts, [key]: { value, savedAt: Date.now(), at: now() } };
+  return writeDrafts();
+}
+export function dropDraft(key) {
+  if (!(key in drafts)) return;
+  const { [key]: _, ...rest } = drafts;
+  drafts = rest;
+  return writeDrafts();
 }
 
 // ---------- reads ----------
@@ -215,6 +243,7 @@ export async function applySync(sent, incoming) {
 
 /** Remove every record from this phone (after the server backup is confirmed). */
 export async function wipe() {
+  drafts = {};
   const tx = idb.transaction(['docs', 'outbox', 'meta'], 'readwrite');
   tx.objectStore('docs').clear();
   tx.objectStore('outbox').clear();
